@@ -30,7 +30,7 @@ target_link_libraries(algo PRIVATE nlohmann_json::nlohmann_json)
 add_executable(wi wi.cpp io.cpp)
 target_link_libraries(wi PRIVATE ${OpenCV_LIBS} algo cxxopts::cxxopts)
 
-add_executable(test_algointf test_algointf.cpp algocore.cpp io.h io.cpp)
+add_executable(test_algointf test_algointf.cpp test_calib.cpp test_alignment_frame.h algocore.cpp io.h io.cpp)
 target_link_libraries(test_algointf PRIVATE GTest::gtest_main ${OpenCV_LIBS} algo)
 gtest_discover_tests(test_algointf)
 add_executable(test_algocore test_algocore.cpp algocore.cpp algocore.h calibcore.cpp calibcore.h)

@@ -129,7 +129,7 @@ int main(int argc,char* argv[])
 
 		struct RingInfo {
 			int kr;
-			std::vector<fs::path> images;
+			fs::path directory;
 			int ringWidth=0;
 			int ringHeight=0;
 			float radius_mm=1.0f;
@@ -162,18 +162,12 @@ int main(int argc,char* argv[])
 
 			RingInfo info;
 			info.kr=kr;
+			info.directory=ring_dir;
 			info.radius_mm=radii[kr];
-			auto numImages=std::distance(fs::directory_iterator(ring_dir),fs::directory_iterator{});
-			info.images.reserve(static_cast<size_t>(numImages));
-			for(int i=0; i<static_cast<int>(numImages); ++i)
-				info.images.emplace_back(ring_dir/std::format("{}.tiff",i));
-
-			if(info.images.empty())
-				throw std::runtime_error(std::format("No images found in ring directory: {}",ring_dir.string()));
-
-			cv::Mat first_img=cv::imread(info.images[0].string(),CV_8UC1);
+			const auto first_path=ring_dir/"0.tiff";
+			cv::Mat first_img=cv::imread(first_path.string(),cv::IMREAD_GRAYSCALE);
 			if(first_img.empty())
-				throw std::runtime_error(std::format("Failed to load image: {}",info.images[0].string()));
+				throw std::runtime_error(std::format("Failed to load image: {}",first_path.string()));
 
 			info.ringWidth=first_img.cols;
 			info.ringHeight=validRows[info.kr]; // Use the validRows from CSV for ringHeight
@@ -223,9 +217,12 @@ int main(int argc,char* argv[])
 				throw std::runtime_error(std::format("BeginRingProcess failed: {}",res_beginring.ErrorMessage));
 			int rows_remaining=validRows[ring.kr];
 			std::println("Ring {} started with ringWidth={}, ringHeight={}, validRows={}",ring.kr,ring.ringWidth,ring.ringHeight,rows_remaining);
-			for(const auto& img_path:ring.images)
+			for(int i=0;rows_remaining>0;++i)
 			{
+				const auto img_path=ring.directory/std::format("{}.tiff",i);
 				cv::Mat imgin=cv::imread(img_path.string(),cv::IMREAD_UNCHANGED);
+				if(imgin.empty())
+					throw std::runtime_error(std::format("Failed to load image: {} ({} valid rows still needed for ring {})",img_path.string(),rows_remaining,ring.kr));
 				cv::Mat img;
 				if(imgin.type()==CV_8UC1)
 					imgin.convertTo(img,CV_16UC1,16.0); // we are simulating 12-bit data in a 16-bit container, so the lowest 4 bits and the highest 4 bits are zero, and the middle 8 bits contain the actual data
@@ -233,17 +230,12 @@ int main(int argc,char* argv[])
 					img=imgin;
 				else
 					throw std::runtime_error(std::format("Input image {} is neither CV_8U nor CV_16U",img_path.string()));
-				//cv::Mat img = cv::imread(img_path.string(), CV_16UC1);
-				//cv::Mat img8 = cv::imread(img_path.string(), CV_8UC1);
-				//cv::Mat img;//convert to 16-bit unsigned single channel, but the greatest 4 bit are zero, simulating 12-bit data in a 16-bit container
-				if(img.empty())
-					throw std::runtime_error(std::format("Failed to load image: {}",img_path.string()));
 				int frame_height=std::min(img.rows,rows_remaining);
 				//std::println("Adding frame from {} ({}x{}) to ring {} with frame_height={} and rows_remaining={}",img_path.string(),img.cols,img.rows,ring.kr,frame_height,rows_remaining);
 				auto res_addblock=AddRingProcessFrame(channel,ring.kr,img.data,img.cols,img.rows,frame_height,0,1);
-				rows_remaining-=frame_height;
 				if(!res_addblock.IsSuccess)
 					throw std::runtime_error(std::format("AddRingProcessFrame failed: {}",res_addblock.ErrorMessage));
+				rows_remaining-=frame_height;
 			}
 
 			auto res_endring=EndRingProcess(channel,ring.kr,nullptr,nullptr);

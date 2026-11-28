@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 #include <opencv2/core.hpp>
 #include "algorithm.h"
@@ -13,6 +14,13 @@ namespace calibration
 		std::vector<cv::Point2d> edges;
 		bool is_notch_frame=false;
 	};
+
+	struct ArcMeasurement
+	{
+		std::vector<cv::Point2d> edges;
+		std::optional<cv::Point2d> notch;
+	};
+	ArcMeasurement measure_alignment_arc(const cv::Mat& image,bool subpixel);
 
 	double normalize_angle_360(double angle);
 	double median_value(std::vector<double> values);
@@ -32,7 +40,7 @@ namespace calibration
 		std::vector<unsigned char>* excluded_mask_out=nullptr);
 	std::vector<cv::Point2d> remove_isolated_residual_outliers(const std::vector<cv::Point2d>& points,
 		double cx,double cy,double radius,size_t* removed_count=nullptr);
-	// Voronoi weights correspond to normalized, sorted angles, as in the Python reference.
+	// Angular shares are returned in input frame order.
 	std::vector<double> frame_weights_voronoi(const std::vector<double>& angles);
 	std::vector<double> frame_weights_density(const std::vector<double>& angles,double window_deg);
 	bool joint_solve_v16(const std::vector<FrameData>& frames,double theta_ref,double fixed_radius,int n_harm,

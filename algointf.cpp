@@ -1,5 +1,6 @@
 ﻿#include "algorithm.h"
 #include "algocore.h"
+#include "mapcoordinates.h"
 #include <tiffio.h> // Requires libtiff-dev
 #include <nlohmann/json.hpp>
 #include "io.h"
@@ -247,13 +248,12 @@ std::vector<DefectInfoStruct> inspect(const cv::Mat& image,const std::vector<dou
 		defect.DefectID=static_cast<int>(1);
 		defect.ChannelID=channel;
 		defect.Type=DefectType::LPD;
-		double x_um_wafer=0,y_um_wafer=0;
-		ConvertCoordinates(x_um,y_um,&x_um_wafer,&y_um_wafer);
-		//defect.CoordX=x_um; defect.CoordY=y_um;
-		defect.CoordX=static_cast<float>(x_um_wafer);
-		defect.CoordY=static_cast<float>(y_um_wafer);
+		const auto wafer_um=calibration::stitched_to_wafer_um(x_um,y_um);
+		defect.CoordX=static_cast<float>(wafer_um.x);
+		defect.CoordY=static_cast<float>(wafer_um.y);
+		// Retain the map position for drawing; convert the polar descriptor fields before export.
 		defect.CoordR=r_um;
-		defect.CoordT=t_deg; // in degrees
+		defect.CoordT=t_deg;
 		defect.XSize=static_cast<float>(width)*pixelsize;
 		defect.YSize=static_cast<float>(height)*pixelsize;
 		defect.Area=pixelsize*pixelsize*area_px;
@@ -293,9 +293,10 @@ cv::Mat drawmap(const cv::Mat &image,const std::vector<DefectInfoStruct> &defect
 	//std::ofstream defect_log("defect_log.txt");
 	for(DefectInfoStruct defect:defects)
 	{
-		if(vflip)
-			defect.CoordY=-defect.CoordY;
-		cv::Point center(static_cast<int>(defect.CoordX/pixelsize+image.cols/2),static_cast<int>(defect.CoordY/pixelsize+image.rows/2));
+		const double theta=defect.CoordT*(std::numbers::pi/180.0);
+		const int col=cvRound(defect.CoordR*std::cos(theta)/pixelsize)+image.cols/2;
+		const int row=cvRound(defect.CoordR*std::sin(theta)/pixelsize)+image.rows/2;
+		cv::Point center(col,vflip?image.rows-1-row:row);
 		cv::Size axes(static_cast<int>(defect.XSize/2/pixelsize)+20,static_cast<int>(defect.YSize/2/pixelsize)+20);
 		cv::ellipse(defect_annotation,center,axes,0,0,360,cv::Scalar(0,0,65530),2); // red ellipse
 		//defect_log<<std::format("Drawing defect at ({},{})px. R={}um, T={}deg, sizes=({},{})um, area={}px({}um^2), bin={}\n",center.x,center.y,defect.CoordR,defect.CoordT,defect.XSize,defect.YSize,defect.RawPixelsCount,defect.Area,defect.BinCode);
@@ -609,7 +610,7 @@ extern "C"
 					int ninside=static_cast<int>(rings_copy.size())-kr-1;//number of ring inside of current rings
 					r_inner_mm=w*ninside*pixelsize/1000.0f;
 					r_outer_mm=w*(ninside+1)*pixelsize/1000.0f;
-					cv::Mat flattened=flatten(rimg,r_inner_mm,r_outer_mm,DebugOutput?std::format("{}/intensity_radical{}.txt",dirout,kr):"");
+					cv::Mat flattened=flatten(rimg,r_inner_mm,r_outer_mm,DebugOutput?std::format("{}/intensity_radial{}.txt",dirout,kr):"");
 					cv::Mat haze(flattened.size(),flattened.type(),cv::Scalar(1.0)); //haze: background comes frome scattering of laser by the roughness of the wafer surface
 					//auto haze_col_intensity=estimate_column_intensity_stat(flattened);
 					//for(int x=0; x<haze.cols; ++x)
@@ -809,6 +810,12 @@ extern "C"
 			//return AlgoResult::Failure("descriptor is null");
 		} 
 		write_log(LogType::Info,"EndChannelProcess","Preparing output data structures");
+		for(auto& defect:defects)
+		{
+			defect.CoordR=std::hypot(defect.CoordX,defect.CoordY);
+			defect.CoordT=static_cast<float>(std::atan2(defect.CoordY,defect.CoordX)*(180.0/std::numbers::pi));
+			if(defect.CoordT<0.0f) defect.CoordT+=360.0f;
+		}
 		size_t numDefects=defects.size(); // For demonstration, we will fill in some dummy defect info 
 		write_log(LogType::Info,"EndChannelProcess",std::format("Number of defects: {}", numDefects).c_str());
 		descriptor->ParticleCount=static_cast<int>(numDefects);

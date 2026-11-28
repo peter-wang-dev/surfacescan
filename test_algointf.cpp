@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "algorithm.h"
 #include "algocore.h"
+#include "test_alignment_frame.h"
 #include <opencv2/opencv.hpp>
 #include "io.h"
 import std;
@@ -37,25 +38,8 @@ protected:
 	{
 	}
 };
-namespace
-{
-	ContourCalcParameter synthetic_contour_parameters()
-	{
-		return {0.96,ContourFeature::Notch,17.0,420,420,4.0,SearchDirection::TopToBottom,128};
-	}
-
-	cv::Mat synthetic_contour_image(double stage_angle,bool notch)
-	{
-		const double radians=stage_angle*std::numbers::pi/180.0;
-		const cv::Point center(cvRound(200.0+8.0*std::cos(radians)+5.0*std::sin(radians)),
-			cvRound(200.0+8.0*std::sin(radians)-5.0*std::cos(radians)));
-		cv::Mat image(420,420,CV_8UC1,cv::Scalar(0));
-		cv::circle(image,center,120,cv::Scalar(255),cv::FILLED);
-		if(notch) cv::rectangle(image,cv::Point(center.x-15,center.y-130),
-			cv::Point(center.x+15,center.y-80),cv::Scalar(0),cv::FILLED);
-		return image;
-	}
-}
+using alignment_test::synthetic_contour_parameters;
+using alignment_test::synthetic_contour_image;
 
 TEST_F(AlgoTest,PreScanStubsRemainAvailable)
 {
@@ -75,7 +59,7 @@ TEST_F(AlgoTest,ContourCalibrationSyntheticReset)
 	}).IsSuccess);
 
 	auto parameters=synthetic_contour_parameters();
-	std::array<double,9> camera={500.0,0.0,210.0,0.0,500.0,210.0,0.0,0.0,1.0};
+	std::array<double,9> camera={800.0,0.0,600.0,0.0,800.0,160.0,0.0,0.0,1.0};
 	std::array<double,5> distortion{};
 	parameters.CameraMatrix=camera.data();
 	parameters.DistCoeffs=distortion.data();
@@ -94,9 +78,9 @@ TEST_F(AlgoTest,ContourCalibrationSyntheticReset)
 	double x=0,y=0,angle=0;
 	auto result=EndContourCalculation(&x,&y,&angle);
 	ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
-	EXPECT_NEAR(x,0.820,0.010);
-	EXPECT_NEAR(y,-0.832,0.010);
-	EXPECT_NEAR(angle,197.0,5.0);
+	EXPECT_NEAR(x,2.436,0.008);
+	EXPECT_NEAR(y,23.024,0.008);
+	EXPECT_NEAR(angle,0.0,0.1); // 90-degree encoder + downward notch; FeatureAngle is not an offset.
 	EXPECT_TRUE(std::find(logSources.begin(),logSources.end(),"BeginContourCalculation")!=logSources.end());
 	EXPECT_TRUE(std::find(logSources.begin(),logSources.end(),"AddContourCalculationImage")!=logSources.end());
 	EXPECT_TRUE(std::find(logSources.begin(),logSources.end(),"EndContourCalculation")!=logSources.end());
@@ -129,8 +113,10 @@ TEST_F(AlgoTest,ContourCalibrationValidation)
 	EXPECT_DOUBLE_EQ(parameters.RadiusTolRatio,0.05);
 	EXPECT_EQ(parameters.FrameWeightMode,ContourFrameWeightMode::Voronoi);
 	EXPECT_DOUBLE_EQ(parameters.FrameWeightWindowDeg,0.0);
+	EXPECT_DOUBLE_EQ(parameters.CameraMountAngle,0.0);
 	static_assert(sizeof(ContourFrameWeightMode)==sizeof(int));
 	static_assert(std::is_standard_layout_v<ContourCalcParameter>);
+	static_assert(offsetof(ContourCalcParameter,CameraMountAngle)==offsetof(ContourCalcParameter,FrameWeightWindowDeg)+sizeof(double));
 
 	auto image=synthetic_contour_image(0.0,false);
 	EXPECT_FALSE(AddContourCalculationImage(image.data,0.0).IsSuccess);
@@ -152,6 +138,7 @@ TEST_F(AlgoTest,ContourCalibrationValidation)
 	reject("pixel size",[](auto& p) { p.PixelSize=0.0; });
 	reject("wafer size",[](auto& p) { p.WaferSize=std::numeric_limits<double>::infinity(); });
 	reject("feature angle",[](auto& p) { p.FeatureAngle=std::numeric_limits<double>::quiet_NaN(); });
+	reject("mount angle",[](auto& p) { p.CameraMountAngle=std::numeric_limits<double>::infinity(); });
 	reject("harmonics",[](auto& p) { p.RoundnessHarmonics=4; });
 	reject("fixed radius",[](auto& p) { p.FixedRadiusPx=-1.0; });
 	reject("frame mode",[](auto& p) { p.FrameWeightMode=static_cast<ContourFrameWeightMode>(3); });
@@ -184,7 +171,8 @@ TEST_F(AlgoTest,ContourCalibrationFrameWeights)
 	{
 		SCOPED_TRACE(static_cast<int>(mode));
 		auto parameters=synthetic_contour_parameters();
-		parameters.FixedRadiusPx=120.0;
+		parameters.FixedRadiusPx=alignment_test::radius;
+		parameters.WaferSize*=1.04; // Only the explicit radius matches the images.
 		parameters.RoundnessHarmonics=0;
 		parameters.FrameWeightMode=mode;
 		parameters.FrameWeightWindowDeg=90.0;
@@ -198,9 +186,9 @@ TEST_F(AlgoTest,ContourCalibrationFrameWeights)
 		double x=0.0,y=0.0,angle=0.0;
 		auto result=EndContourCalculation(&x,&y,&angle);
 		ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
-		EXPECT_NEAR(x,0.820,0.010);
-		EXPECT_NEAR(y,-0.832,0.010);
-		EXPECT_NEAR(angle,197.0,5.0);
+		EXPECT_NEAR(x,2.436,0.008);
+		EXPECT_NEAR(y,23.024,0.008);
+		EXPECT_NEAR(angle,0.0,0.1);
 	}
 }
 TEST_F(AlgoTest,ContourCalibrationFitFailures)
@@ -220,7 +208,7 @@ TEST_F(AlgoTest,ContourCalibrationFitFailures)
 	EXPECT_DOUBLE_EQ(y,0.0);
 	EXPECT_DOUBLE_EQ(angle,0.0);
 
-	parameters.FixedRadiusPx=240.0;
+	parameters.FixedRadiusPx=2.0*alignment_test::radius;
 	ASSERT_TRUE(BeginContourCalculation(parameters).IsSuccess);
 	for(double stage_angle:{0.0,90.0,180.0})
 	{
@@ -236,165 +224,85 @@ TEST_F(AlgoTest,ContourCalibrationFitFailures)
 }
 TEST_F(AlgoTest,CenterCalibrationSyntheticReset)
 {
-	namespace fs=std::filesystem;
-	const auto originalDirectory=fs::current_path();
-	const auto temporaryDirectory=fs::temp_directory_path()/std::format("waferinsp_calibration_{}_{}",
-		std::chrono::steady_clock::now().time_since_epoch().count(),std::random_device{}());
-	ASSERT_TRUE(fs::create_directory(temporaryDirectory));
-	struct RestoreDirectory
-	{
-		fs::path original,temporary;
-		~RestoreDirectory()
-		{
-			std::error_code ec;
-			fs::current_path(original,ec);
-			if(!ec) fs::remove_all(temporary,ec);
-		}
-	} restoreDirectory{originalDirectory,temporaryDirectory};
-	fs::current_path(temporaryDirectory);
-
-	ContourCalcParameter parameters={200.0,ContourFeature::Notch,45.0,200,300,4.0,SearchDirection::TopToBottom,128};
+	auto parameters=synthetic_contour_parameters();
+	auto image=synthetic_contour_image(90.0,true);
+	EXPECT_FALSE(AddCenterCalculationImage(image.data,90.0).IsSuccess);
 	ASSERT_TRUE(BeginCenterCalculation(parameters).IsSuccess);
-	cv::Mat image(parameters.ImageHeight,parameters.ImageWidth,CV_8UC1,cv::Scalar(255));
-	std::array<cv::Point,3> offsets={cv::Point(0,0),cv::Point(50,0),cv::Point(0,40)};
-	for(size_t i=0;i<offsets.size();++i)
+	for(double stage_angle:{180.0,90.0,270.0,0.0})
 	{
-		image.setTo(cv::Scalar(255));
-		cv::rectangle(image,cv::Rect(30+offsets[i].x,30+offsets[i].y,120,41),cv::Scalar(0),cv::FILLED);
-		auto result=AddCenterCalculationImage(image.data,static_cast<double>(i)*90.0);
+		image=synthetic_contour_image(stage_angle,stage_angle==90.0||stage_angle==270.0);
+		auto result=AddCenterCalculationImage(image.data,stage_angle);
 		ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
+		image.setTo(0);
 	}
-
+	ASSERT_TRUE(BeginContourCalculation(parameters).IsSuccess); // Does not clear center frames.
 	double x=0,y=0,angle=0;
 	auto result=EndCenterCalculation(&x,&y,&angle);
 	ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
-	EXPECT_NEAR(x,114.5,0.05);
-	EXPECT_NEAR(y,-20.0,0.05);
-	EXPECT_DOUBLE_EQ(angle,17.0);
+	EXPECT_NEAR(x,2.400,0.008);
+	EXPECT_NEAR(y,23.080,0.008);
+	EXPECT_NEAR(angle,0.0,0.1); // First notch, at 90, not the later notch at 270.
+	EXPECT_FALSE(EndContourCalculation(&x,&y,&angle).IsSuccess);
 
 	ASSERT_TRUE(Initialize().IsSuccess);
 	ASSERT_TRUE(BeginCenterCalculation(parameters).IsSuccess);
 	ASSERT_TRUE(AddCenterCalculationImage(image.data,0.0).IsSuccess);
 	result=EndCenterCalculation(&x,&y,&angle);
 	EXPECT_FALSE(result.IsSuccess);
-	EXPECT_STREQ(result.ErrorMessage,"Not enough estimated wafer centers");
+	EXPECT_STREQ(result.ErrorMessage,"At least 3 frames are required");
+	parameters.ImageHeight=0;
+	EXPECT_FALSE(BeginCenterCalculation(parameters).IsSuccess);
+	EXPECT_FALSE(AddCenterCalculationImage(image.data,0.0).IsSuccess);
+}
+namespace
+{
+	void check_recorded_alignment(double pixel_size,decltype(&BeginContourCalculation) begin,
+		decltype(&AddContourCalculationImage) add,decltype(&EndContourCalculation) end)
+	{
+		namespace fs=std::filesystem;
+		const fs::path dir=fs::path(path_input)/"261015_align";
+		ASSERT_TRUE(fs::is_directory(dir))<<dir.string();
+		const ContourCalcParameter parameters={200.0,ContourFeature::Notch,45.0,1200,1920,pixel_size,SearchDirection::TopToBottom,128};
+		auto result=begin(parameters);
+		ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
+		const std::regex number(R"((\d+))");
+		const std::set<std::string> extensions={".bmp",".png",".jpg",".jpeg",".tif",".tiff"};
+		std::vector<std::pair<double,fs::path>> files;
+		for(const auto& entry:fs::directory_iterator(dir))
+		{
+			auto ext=entry.path().extension().string();
+			std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if(!entry.is_regular_file()||!extensions.contains(ext)) continue;
+			const auto name=entry.path().stem().string();
+			std::smatch match;
+			ASSERT_TRUE(std::regex_search(name,match,number))<<name;
+			files.emplace_back(std::stod(match[1].str()),entry.path());
+		}
+		ASSERT_GE(files.size(),3u);
+		std::sort(files.begin(),files.end());
+		for(const auto& [encoder,path]:files)
+		{
+			SCOPED_TRACE(path.string());
+			const auto image=cv::imread(path.string(),cv::IMREAD_GRAYSCALE);
+			ASSERT_EQ(image.size(),cv::Size(parameters.ImageWidth,parameters.ImageHeight));
+			ASSERT_TRUE(image.isContinuous());
+			result=add(image.data,encoder);
+			ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
+		}
+		double x=0.0,y=0.0,azimuth=0.0;
+		result=end(&x,&y,&azimuth);
+		ASSERT_TRUE(result.IsSuccess)<<result.ErrorMessage;
+		EXPECT_TRUE(std::isfinite(x)&&std::isfinite(y)&&std::isfinite(azimuth));
+		std::println("{} frames: center=({}, {}) mm, notch azimuth={} deg",files.size(),x,y,azimuth);
+	}
 }
 TEST_F(AlgoTest,cencal)
-{ 
-	auto res_calbegin=BeginCenterCalculation({200.0, ContourFeature::Notch, 45.0, 1200, 1920, 4.784688, SearchDirection::TopToBottom, 128});
-	ASSERT_EQ(res_calbegin.IsSuccess,true)<<"Center calculation failed: "<<res_calbegin.ErrorMessage;
-
-	//load images from the directory
-	std::vector<cv::Mat> images;
-	namespace fs = std::filesystem;
-	//fs::path dir = path_input+"stage_center_cal/main"; 
-	//fs::path dir = path_input+"/stage_center_cal/20260814/181739"; 
-	//fs::path dir = path_input+"stage_center_cal/20260814/181856"; 
-	//fs::path dir = path_input+"/stage_center_cal/261004/1324"; 
-	fs::path dir = path_input+"/261015_align"; 
-	ASSERT_EQ(fs::exists(dir),true)<<"Directory not found: "<<dir.string();
-	ASSERT_EQ(fs::is_directory(dir),true)<<"Not a directory: "<<dir.string();
-	std::vector<std::pair<float, fs::path>> files;
-	//std::vector<float> angles;
-	for (auto const& entry : fs::directory_iterator(dir)) 
-	{
-		if (!entry.is_regular_file()) continue;
-		//Extract the number from the filename and skip files with 15 or 20 in the name
-		//std::set<int> skip_numbers={};
-		//std::set<int> skip_numbers={15, 20};
-		std::set<int> skip_numbers={15,20,45,130};
-		std::regex re(R"((\d+))");
-		std::smatch match;
-		std::string filename = entry.path().filename().string();
-		int angle=0;
-		if (std::regex_search(filename, match, re)) {
-			angle = std::stoi(match.str(1));
-			if (skip_numbers.find(angle) != skip_numbers.end())
-				continue;
-			//angles.push_back(static_cast<float>(angle));
-		}
-		auto ext = entry.path().extension().string();
-		std::println("Found file: {} with extension: {}",entry.path().string(),ext);
-		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){ return std::tolower(c); });
-		if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tif" || ext == ".tiff")
-			files.push_back({static_cast<float>(angle), entry.path()});
-	} 
-	std::sort(files.begin(),files.end(),[](const auto& a,const auto& b) { return a.first<b.first; }); 
-	for (size_t i = 0; i < files.size(); ++i) {
-		auto const& [angle, p] = files[i];
-		cv::Mat img = cv::imread(p.string(), cv::IMREAD_UNCHANGED);
-		if (img.empty()) {
-			std::cerr << "Failed to load image: " << p.string() << std::endl;
-			continue;
-		}
-		images.push_back(img);
-		std::println("Loaded image: {} ({}x{}) for angle {}",p.string(),img.cols,img.rows,angle);
-		auto res_add=AddCenterCalculationImage(img.data,angle); 
-		if(!res_add.IsSuccess)
-			std::cerr << "Failed to add center calculation image: " << res_add.ErrorMessage << std::endl;
-	}
-
-	ASSERT_GT(images.size(), 0u) << "No images loaded from " << dir.string();
-	double dx=0.0,dy=0.0,angle=0.0;
-	auto res_calend=EndCenterCalculation(&dx,&dy,&angle);
-	std::println("EndCenterCalculation result: dx={}, dy={}, angle={}\n",dx,dy,angle);
-	ASSERT_EQ(res_calend.IsSuccess,true)<<"End center calculation failed: "<<res_calend.ErrorMessage;
+{
+	check_recorded_alignment(4.784688,BeginCenterCalculation,AddCenterCalculationImage,EndCenterCalculation);
 }
 TEST_F(AlgoTest,contcal)
-{ 
-	auto res_calbegin=BeginContourCalculation({200.0, ContourFeature::Notch, 45.0, 1200, 1920,4.785 , SearchDirection::TopToBottom, 128});
-	ASSERT_EQ(res_calbegin.IsSuccess,true)<<"Contour calculation failed: "<<res_calbegin.ErrorMessage;
-
-	//load images from the directory
-	std::vector<cv::Mat> images;
-	namespace fs = std::filesystem;
-	fs::path dir = path_input+"/261015_align"; 
-	ASSERT_EQ(fs::exists(dir),true)<<"Directory not found: "<<dir.string();
-	ASSERT_EQ(fs::is_directory(dir),true)<<"Not a directory: "<<dir.string();
-	std::vector<fs::path> files;
-	std::vector<float> angles;
-	for (auto const& entry : fs::directory_iterator(dir)) 
-	{
-		if (!entry.is_regular_file()) continue;
-		//Extract the number from the filename and skip files with 15 or 20 in the name
-		std::set<int> skip_numbers={};
-		//std::set<int> skip_numbers={15, 20};
-		//std::set<int> skip_numbers={15,20,45,130};
-		std::regex re(R"((\d+))");
-		std::smatch match;
-		std::string filename = entry.path().filename().string();
-		if (std::regex_search(filename, match, re)) {
-			int number = std::stoi(match.str(1));
-			if (skip_numbers.find(number) != skip_numbers.end())
-				continue;
-			angles.push_back(static_cast<float>(number));
-		}
-		auto ext = entry.path().extension().string();
-		std::println("Found file: {} with extension: {}",entry.path().string(),ext);
-		std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){ return std::tolower(c); });
-		if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tif" || ext == ".tiff")
-			files.push_back(entry.path());
-	} 
-	//std::sort(files.begin(), files.end());
-	for (size_t i = 0; i < files.size(); ++i) {
-		auto const& p = files[i];
-		cv::Mat img = cv::imread(p.string(), cv::IMREAD_UNCHANGED);
-		if (img.empty()) {
-			std::cerr << "Failed to load image: " << p.string() << std::endl;
-			continue;
-		}
-		images.push_back(img);
-		std::println("Loaded image: {} ({}x{})",p.string(),img.cols,img.rows);
-		auto res_add=AddContourCalculationImage(img.data,angles[i]); 
-		if(!res_add.IsSuccess)
-			std::cerr << "Failed to add contour calculation image: " << res_add.ErrorMessage << std::endl;
-	}
-
-	ASSERT_GT(images.size(), 0u) << "No images loaded from " << dir.string();
-	double dx=0.0,dy=0.0,angle=0.0;
-	auto res_calend=EndContourCalculation(&dx,&dy,&angle);
-	std::println("EndContourCalculation result: dx={}, dy={}, angle={}\n",dx,dy,angle);
-	ASSERT_EQ(res_calend.IsSuccess,true)<<"End contour calculation failed: "<<res_calend.ErrorMessage;
+{
+	check_recorded_alignment(4.785,BeginContourCalculation,AddContourCalculationImage,EndContourCalculation);
 }
 TEST_F(AlgoTest,ChannelProcess_Single_Synthetic)
 {

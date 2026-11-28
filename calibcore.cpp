@@ -9,6 +9,55 @@ namespace
 	constexpr double kPi=3.14159265358979323846;
 	constexpr int kHarmStart=2; // The first harmonic is degenerate with center translation.
 	constexpr double kHuberDelta=3.0;
+	constexpr int edge_band=30;
+	constexpr double preselect_band=60.0;
+
+	double negative_peak(const cv::Mat& gradient,int x,int lo,int hi,bool subpixel)
+	{
+		int k=lo;
+		for(int y=lo+1;y<=hi;++y)
+			if(gradient.at<double>(y,x)<gradient.at<double>(k,x)) k=y;
+		const double value=gradient.at<double>(k,x);
+		if(value>=0.0) return std::numeric_limits<double>::quiet_NaN();
+		if(subpixel&&k>lo&&k<hi)
+		{
+			const double left=gradient.at<double>(k-1,x),right=gradient.at<double>(k+1,x);
+			const double curvature=left-2.0*value+right;
+			if(curvature>0.0) return k+0.5*(left-right)/curvature;
+		}
+		return k;
+	}
+
+	double upper_median(std::vector<double>& values)
+	{
+		auto middle=values.begin()+static_cast<std::ptrdiff_t>(values.size()/2);
+		std::nth_element(values.begin(),middle,values.end());
+		return *middle;
+	}
+
+	// Called only with nonempty residuals. A three-pixel floor also handles quantized edges.
+	std::pair<double,double> residual_band(std::vector<double>& residuals)
+	{
+		const double median=upper_median(residuals);
+		for(double& value:residuals) value=std::abs(value-median);
+		return {median,std::max(3.0,4.0*1.4826*upper_median(residuals))};
+	}
+
+	std::optional<cv::Point2d> raised_notch(const std::vector<double>& peaks,double mode)
+	{
+		const int width=static_cast<int>(peaks.size());
+		int previous=-6,count=0,tip=0,best_count=0,best_tip=0;
+		for(int x=static_cast<int>(0.10*width);x<static_cast<int>(0.90*width);++x)
+		{
+			if(!(peaks[x]<mode-30.0)) continue;
+			if(x-previous>5) { count=0; tip=x; }
+			if(peaks[x]<peaks[tip]) tip=x;
+			previous=x;
+			if(++count>best_count) { best_count=count; best_tip=tip; }
+		}
+		if(best_count<300) return std::nullopt;
+		return cv::Point2d(best_tip,peaks[best_tip]);
+	}
 
 	bool finite_number(double value)
 	{
@@ -97,6 +146,72 @@ namespace
 		return total;
 	}
 }
+
+	ArcMeasurement measure_alignment_arc(const cv::Mat& image,bool subpixel)
+	{
+		ArcMeasurement result;
+		if(image.type()!=CV_8UC1||image.cols<7||image.rows<3) return result;
+		cv::Mat blurred,gradient;
+		cv::GaussianBlur(image,blurred,{5,5},1.0,1.0,cv::BORDER_REPLICATE);
+		cv::Sobel(blurred,gradient,CV_64F,0,1,3);
+		const int width=image.cols,height=image.rows;
+		std::vector<double> peaks(width);
+		std::vector<int> histogram(height/2+1,0);
+		for(int x=0;x<width;++x)
+		{
+			peaks[x]=negative_peak(gradient,x,0,height-1,subpixel);
+			if(std::isfinite(peaks[x])) ++histogram[static_cast<int>(peaks[x]/2.0)];
+		}
+		const auto bin=std::max_element(histogram.begin(),histogram.end());
+		if(*bin==0) return result;
+		const double mode=2.0*static_cast<double>(bin-histogram.begin())+1.0;
+		std::vector<int> columns;
+		for(int x=0;x<width;++x)
+			if(std::abs(peaks[x]-mode)<=preselect_band) columns.push_back(x);
+		if(columns.size()<50)
+			std::erase_if(columns,[&](int x) { return std::abs(peaks[x]-mode)>edge_band; });
+
+		std::vector<double> curve(width);
+		std::vector<double> residuals;
+		for(int iteration=0;iteration<3;++iteration)
+		{
+			if(columns.size()<3) return result;
+			cv::Mat design(static_cast<int>(columns.size()),3,CV_64F),rhs(design.rows,1,CV_64F);
+			for(int row=0;row<design.rows;++row)
+			{
+				const double x=columns[row];
+				design.at<double>(row,0)=x*x;
+				design.at<double>(row,1)=x;
+				design.at<double>(row,2)=1.0;
+				rhs.at<double>(row)=peaks[columns[row]];
+			}
+			cv::Mat coefficients;
+			if(!cv::solve(design,rhs,coefficients,cv::DECOMP_SVD)) return result;
+			for(int x=0;x<width;++x)
+				curve[x]=(coefficients.at<double>(0)*x+coefficients.at<double>(1))*x+coefficients.at<double>(2);
+			residuals.clear();
+			for(int x:columns) residuals.push_back(peaks[x]-curve[x]);
+			const auto [median,limit]=residual_band(residuals);
+			std::erase_if(columns,[&](int x) { return std::abs(peaks[x]-curve[x]-median)>limit; });
+		}
+
+		residuals.clear();
+		for(int x:columns)
+		{
+			const int lo=static_cast<int>(std::clamp(curve[x]-edge_band,0.0,static_cast<double>(height-1)));
+			const int hi=static_cast<int>(std::clamp(curve[x]+edge_band,0.0,static_cast<double>(height-1)));
+			if(hi<=lo) continue;
+			const double y=negative_peak(gradient,x,lo,hi,subpixel);
+			if(!std::isfinite(y)) continue;
+			residuals.push_back(y-curve[x]);
+			if(x>2&&x<width-3) result.edges.emplace_back(x,y);
+		}
+		if(residuals.empty()) return result;
+		const auto [median,limit]=residual_band(residuals);
+		std::erase_if(result.edges,[&](const cv::Point2d& p) { return std::abs(p.y-curve[static_cast<int>(p.x)]-median)>limit; });
+		if(!result.edges.empty()) result.notch=raised_notch(peaks,mode);
+		return result;
+	}
 
 	double normalize_angle_360(double angle)
 	{
@@ -449,15 +564,18 @@ namespace
 		const size_t count=angles.size();
 		if(count==0) return {};
 		if(count==1) return {1.0};
-		std::vector<double> sorted(angles);
-		for(double& angle:sorted) angle=normalize_angle_360(angle);
-		std::sort(sorted.begin(),sorted.end());
+		std::vector<double> normalized(angles);
+		for(double& angle:normalized) angle=normalize_angle_360(angle);
+		std::vector<size_t> order(count);
+		std::iota(order.begin(),order.end(),size_t{0});
+		std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b) { return normalized[a]<normalized[b]; });
 		std::vector<double> weights(count,1.0);
 		for(size_t i=0;i<count;++i)
 		{
-			const double left=std::fmod(sorted[i]-sorted[(i+count-1)%count]+360.0,360.0);
-			const double right=std::fmod(sorted[(i+1)%count]-sorted[i]+360.0,360.0);
-			weights[i]=0.5*(left+right)*static_cast<double>(count)/360.0;
+			const double here=normalized[order[i]];
+			const double left=normalize_angle_360(here-normalized[order[(i+count-1)%count]]);
+			const double right=normalize_angle_360(normalized[order[(i+1)%count]]-here);
+			weights[order[i]]=0.5*(left+right)*static_cast<double>(count)/360.0;
 		}
 		return weights;
 	}
